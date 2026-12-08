@@ -1,11 +1,8 @@
+* word -> lookup phonetically similar words (by AI)
+* use AI to provide references and comments
+* allow other people to contribute
 * `-` in names should be OK
-
-* grouping: group languages
 * auto translation from devanagari to latin ...
-
+* cleanup pill files
 --
-* transitiveness: shall a = b = c also generate a = c? and for ~? -> no
-* support for a = b, c = d, e = f (expression in groups) -> no
-* add `-` to allowed word chars? -> no, conflicts with DERIVE
 * in a group: apply the previous words' lang to all following
-  words without explicit lang declaration? -> no

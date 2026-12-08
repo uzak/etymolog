@@ -2,7 +2,7 @@
 
 > Level 2 of 2. Start with [overview.md](overview.md) if you only need the gist.
 >
-> Written from a full source read plus experiments against the real DB, at commit `8e38b8b` plus uncommitted edits to `details.py`, `log.py`, `parser.py`, `tests/util.py` (2026-11-23). Facts in §9 are a snapshot; re-verify before relying on them.
+> Written from a full source read plus experiments against the real DB; last verified at commit `6dcc19c` (2026-12-01). Facts in §8 and §9 are a snapshot; re-verify before relying on them.
 
 ## Contents
 
@@ -42,15 +42,18 @@ Out of scope: editing tools (data is edited by hand in `.pill` files), persisten
 | `lookup.py` | `similar()`: finds words that are spelled (`strip`) or sound (`sound_classes`) like a query; used by `details.py -s/-S`. |
 | `dict.py` | CLI: dictionary listing for one language. |
 | `dump.py` | CLI: statistics, or JSON export (`-j`). |
-| `log.py` | Logging setup. Level from env `ETYMOLOG_LOG_LEVEL` (default `WARNING`; the env-var support is an uncommitted change — previously hard-coded `DEBUG`). |
+| `log.py` | Logging setup. Level from env `ETYMOLOG_LOG_LEVEL` (default `WARNING`). |
 | `version.py` | `rev_no` = number of git commits (`git rev-list --count HEAD`, run in the module's directory), embedded in the JSON export. `None` if git is unavailable. |
+| `rust/` | Rust port of the parser and of `details`, `dict`, `dump` (own `Cargo.toml`, tests in `rust/tests/`). The Python code is the reference. |
+| `c/` | C port of the same tools (`etymolog.c`, `details.c`, `dict.c`, `dump.c`, `test.c`, generated `strip_tab.h`). Same output as `rust/`. |
+| `cpp/` | C++17 port of the same tools (`etymolog.cpp/.hpp`, `details.cpp`, `dict.cpp`, `dump.cpp`, `test.cpp`); shares `c/strip_tab.h`. |
 | `Makefile` | Targets `test`, `coverage`, `db.json`, `count_slovak_words`, `clean`. |
 | `README.md` | Author's description of the grammar and tools (accurate on grammar; see §9 for places where behaviour differs). |
 | `TODO.txt` | Author's backlog and resolved design decisions. |
 | `requirements.txt` | `ply`, `pytest` (unpinned). `coverage` is used by `make coverage` but not listed. |
 | `basic.pill` | A small sample at the repo root. **Not loaded** by `load_db()` (which only walks `db/`); parse it explicitly with `./parser.py basic.pill`. |
 | `db/**.pill` | The dataset (§8). |
-| `tests/` | pytest suite: `test_parser.py` (482 lines), `test_model.py`, `util.py` (`TestCase` base class that resets global model state around every test). |
+| `tests/` | pytest suite: parser, model, unions, lookup, determinism, cycles and the `details`/`dict` helpers; `util.py` holds the `TestCase` base class that resets global model state around every test. |
 | `parser.out`, `parsetab.py` | PLY-generated artefacts, written next to `parser.py`; gitignored. |
 
 Import graph (bare-name imports, so cwd/rootdir must be the repo root):
@@ -68,19 +71,20 @@ dump   -> model, version, parser(load_db)
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install ply pytest coverage
-.venv/bin/python -m pytest -q          # expected: 68 passed
+.venv/bin/python -m pytest -q          # expected: 146 passed
 .venv/bin/python details.py sa:tr
 ```
 
+- Rust port: needs `cargo`. `cd rust && cargo test --release && cargo build --release`; binaries land in `rust/target/release/`. The DB path is `../db` of the source tree unless `ETYMOLOG_DB` is set. Only `libc` collation (`wcsxfrm`) and `unicode-normalization` are used beyond std.
 - The scripts have `#!/usr/bin/env python3` shebangs; `./details.py …` works only if that `python3` has `ply`.
-- Tested with Python 3.14.4, PLY 3.11, pytest 9.2.
+- Last tested with Python 3.15.0rc1.
 - `make test` = `pytest -v`; `make coverage` = coverage with branch tracking; `make db.json` = `./dump.py -j > db.json` then copies to `${UI_DIR}/public/` (default `~/repos/etymolog-ui`; fails if that directory does not exist).
-- Coverage at audit time: 49% overall. `details.py`, `dict.py`, `dump.py`, `version.py` are at 0% (no CLI tests). `parser.py` 76%, `model.py` 81%.
+- `make coverage` needs `coverage` installed separately. The CLI entry points (argument handling, `dump.py`) have no end-to-end tests.
 - Environment variable: `ETYMOLOG_LOG_LEVEL=DEBUG` (or INFO, …) to see parser debug messages.
 
 ## 4. The `.pill` language
 
-Files are UTF-8 text (read with the locale default encoding — see §9). **One statement per line**, parsed by `yacc.parse(text)`; a line ending in `->`, `=`, `~` or `,` (after dropping a trailing `//` comment) continues on the next line (`parser.statements`), skipping blank and `//` lines. Indentation does not continue. Blank lines are legal (empty expression). Spaces and tabs between tokens are ignored; multiple words are joined with a single space.
+Files are UTF-8 text. **One statement per line**, parsed by `yacc.parse(text)`; a line ending in `->`, `=`, `~` or `,` (after dropping a trailing `//` comment) continues on the next line (`parser.statements`), skipping blank and `//` lines. Indentation does not continue. Blank lines are legal (empty expression). Spaces and tabs between tokens are ignored; multiple words are joined with a single space.
 
 ### 4.1 Tokens (`lexer.py`)
 
@@ -205,8 +209,8 @@ World
   World.lang(name) -> Language (creates on first use; keeps first-seen name casing)
 
 Language(name)
-  words: dict[value.lower() -> Word]
-  add_word(value)      # applies TranslationTable; returns existing Word if lower() key exists (adds config.source to it if new)
+  words: dict[fold(value) -> Word]
+  add_word(value)      # applies TranslationTable; returns existing Word if the fold() key exists (adds config.source to it if new)
   get_word(value, case_sensitive=False)
   get_words(value)     # prefix + optional digits (homonyms)
   translate(value)
@@ -227,7 +231,7 @@ Entity                 # base: comments:dict[str, lang|None] (text -> language f
     get(left, right)                # scans left's set; symmetric types also match (right, left)
     all()                           # every relationship of the type, sorted by (left.key(), right.key())
 
-Union(word, *components)   # not an Entity; Union.Table[str(self)] = self; str = "c1+c2" (component shown as lang:value if language differs from the word's)
+Union(word, *components)   # not an Entity; Union.Table[(word.key(), str(self))] = self; str = "c1+c2" (component shown as lang:value if language differs from the word's)
 Group(*items)              # flat list of words, used only during parsing
 ```
 
@@ -241,11 +245,12 @@ Notes:
 
 ```
 load_db(db_dir=<repo>/db)
-  for fn in get_pills(db_dir)            # os.walk, *.pill, unsorted order
+  for fn in get_pills(db_dir)            # os.walk, *.pill, sorted order
+
     parse_file(fn)
       with _parse_context():             # always calls finish_file() at the end
-        for lineno, line in enumerate(file.readlines(), 1):
-            yacc.parse(line)             # lexer + grammar actions mutate model/config directly
+        for lineno, text in statements(file.readlines()):   # joins continued lines
+            yacc.parse(text)             # lexer + grammar actions mutate model/config directly
             # IgnoreFile -> stop file; SyntaxError/ValueError -> re-raised as SyntaxError("<file>:<line>: <msg>")
 ```
 
@@ -261,7 +266,7 @@ All tools call `load_db()` first, so each invocation re-parses the entire DB.
 
 ### `details.py [--sc] [-s|-S] [lang:]word`
 
-- Splits on `:` (exactly one colon allowed; `a:b:c` crashes). Without a language uses `config.default_lang` (`en`).
+- Splits on `:`; without a language uses `config.default_lang` (`en`). A malformed argument (`a:b:c`) or an unknown language is a usage error (exit 2).
 - Applies `Language.translate`, then `get_words` (exact match for case-sensitive languages) (prefix + optional digits). Prints a block per match; prints `` `lang:word` not found `` (exit code 0) if none.
 - `--sc` suppresses all comments (header, translations, derivations, ancestor connectors, union components).
 - **Comments are stacked:** every comment (word or relationship) is printed on its own line, indented 4 spaces below the line it belongs to, relationship comments first, then the word's own. Comments between ancestors keep the `|` connector (one `|` line per comment).
@@ -284,11 +289,11 @@ All tools call `load_db()` first, so each invocation re-parses the entire DB.
 
 ### `dict.py [--sc] lang`
 
-Prints `Dictionary for ``lang`` (N items):` then, for every word of that language sorted with `locale.strxfrm` (so the process locale affects order; `locale.setlocale(LC_ALL, '')` runs at import): `* word`, its translations/related (`=`/`~` lines), its comments in brackets, and its ancestors, one line per derivation path (`-> sa:bheda -> …`; a word with several parents gets several lines, sorted). An unknown language prints an empty dictionary (and creates the language).
+Prints `Dictionary for ``lang`` (N items):` then, for every word of that language sorted with `locale.strxfrm` (so the process locale affects order; `locale.setlocale(LC_ALL, '')` runs at import): `* word`, its translations/related (`=`/`~` lines), its comments in brackets, and its ancestors, one line per derivation path (`-> sa:bheda -> …`; a word with several parents gets several lines, sorted). An unknown language is a usage error (exit 2).
 
 ### `dump.py [-v] [-j]`
 
-- default: language list with word counts (largest first), `Union (n)`, `Relationship Derived|Equals|Related (n)`, tag list. `-v` also lists every union/relationship (quadratic de-dup; ~20 s on the full DB).
+- default: language list with word counts (largest first), `Union (n)`, `Relationship Derived|Equals|Related (n)`, tag list. `-v` also lists every union/relationship (about 1 s on the full DB).
 - `-j`: JSON to stdout:
 
 ```json
@@ -304,7 +309,7 @@ Prints `Dictionary for ``lang`` (N items):` then, for every word of that languag
 }
 ```
 
-`version` is the git commit count (`version.rev_no`). List-valued fields come from Python sets, so their order is not stable between runs.
+`version` is the git commit count (`version.rev_no`). List-valued fields and relationships are sorted, so the output is identical between runs.
 
 ### `parser.py <file>` / `lexer.py`
 
@@ -312,12 +317,12 @@ Prints `Dictionary for ``lang`` (N items):` then, for every word of that languag
 
 ## 8. The dataset (`db/`)
 
-- ~94 `.pill` files in subfolders named after the **source**: `james_cooper/` (many small topic files), `rendlich_franco/` (alphabetical, largely Slovak ↔ Sanskrit), `vediccafe/` (articles), `swami_paramarthananda/`, plus loose files (`english`, `slovak`, `portuguese`, `vedanta`, `rene_guenon`, `noologie.de`, `the_three_ages_of_atlantis`, …).
+- 94 `.pill` files in subfolders named after the **source**: `james_cooper/` (many small topic files), `rendlich_franco/` (alphabetical, largely Slovak ↔ Sanskrit), `vediccafe/` (articles), `swami_paramarthananda/`, plus loose files (`english`, `slovak`, `portuguese`, `vedanta`, `rene_guenon`, `noologie.de`, `the_three_ages_of_atlantis`, …).
 - Typical file starts with `// SRC <book or URL>` and optionally `// LANG xx`.
-- At audit time: 14,253 words; ~93 languages (largest: en 6457, sa 2591, lat 1530, gr 1346, sk 845, ie 640, he 267, ar 99); 5,869 derived, 11,425 equals, 587 related relationships; 573 unions in the table; 10 tags.
+- Currently: 14,338 words; 94 languages (largest: en 6138, sa 2881, lat 1536, gr 1346, sk 849, ie 694, he 270, ar 99); 5,941 derived, 11,467 equals, 587 related relationships; 602 unions; 10 tags.
 - Content spans mainstream etymology and speculative/fringe comparative claims from the sources listed; **the model has no field distinguishing the two** other than `sources`. Treat output as "what source X claims", not as established fact.
 - No LICENSE file exists in the repo; the data appears to transcribe third-party works.
-- 37 languages contain exactly one word (several look like typos or aliases: `ske`, `nahualt`, `summerian`, `jp`/`ja`, `kurdisch`/`kurdish`, `german`/`de`, `greek`/`gr`).
+- 36 languages contain exactly one word (several look like typos or aliases: `ske`, `nahualt`, `summerian`, `jp`/`ja`, `kurdisch`/`kurdish`, `german`/`de`, `greek`/`gr`).
 
 ## 9. Known issues (snapshot from an audit)
 
@@ -327,11 +332,11 @@ Verified by experiment unless marked *(code reading)*. Ordered by impact.
 1. ~~Case-folding merges distinct words.~~ Fixed (#3): only `en` and `gr` fold case.
 2. ~~Unions lost.~~ Fixed (#4): unions are identified by word and components.
 3. ~~Relationship provenance dropped.~~ Fixed (#5): re-asserting a relationship under a new `SRC` adds the source.
-4. **Cycles are accepted.** The DB contains `he:adam -> he:adamah -> he:adam`; `a -> a, b` creates a self-loop (the self-reference check compares against a `Group`).
+4. **Cycles are accepted.** `a -> b -> a` is stored as is, and `a -> a, b` creates a self-loop (the self-reference check compares against a `Group`).
 5. **Phantom languages.** Language names are never validated.
 
 **Crashes / robustness**
-6. `details.py he:adam` and `dict.py he` → `RecursionError` (no visited set in `details.parents`, `details.derived_details`, `dict.derived_chain`). Ancestors are also printed once per path (exponential in dense DAGs) *(code reading)*.
+6. ~~Cycles crashed `details.py`/`dict.py`.~~ Fixed: ancestor and descendant walks skip words already on the path. Ancestors are still printed once per path (exponential in dense DAGs) *(code reading)*.
 7. ~~`version.py` needs a git cwd.~~ Fixed (#6): runs git in its own directory; `rev_no` is `None` on failure.
 8. ~~`a -> [c]` raised a bare `AssertionError`.~~ Fixed (#6): `_add` raises `ValueError` (reported with file:line).
 9. ~~`details.py a:b:c` raised `ValueError`.~~ Fixed (#6): malformed argument gives a usage error.
@@ -339,8 +344,8 @@ Verified by experiment unless marked *(code reading)*. Ordered by impact.
 11. ~~`open(fn)` without `encoding=`.~~ Fixed (#6): files are read as UTF-8.
 
 **Reproducibility**
-12. `get_pills` is unsorted `os.walk`; reversing file order changed 412 word keys and a language name (`Toltec` vs `toltec`).
-13. `dump -j` output differs across runs (`PYTHONHASHSEED`) because sets are serialised with `list(set)`.
+12. ~~Unsorted `os.walk`.~~ Fixed: files are loaded in sorted order.
+13. ~~`dump -j` output differed across runs.~~ Fixed. `details.py` still differs between runs: it iterates sets of objects, so the order of translations and descendants is not stable.
 14. Lexer line numbers in errors are cumulative across files (`at line: 9` for line 1); the `file:line` prefix added by `parse_file` is the reliable one.
 
 **Smaller defects**
@@ -354,9 +359,10 @@ Verified by experiment unless marked *(code reading)*. Ordered by impact.
 ## 10. Working on the code: practical notes
 
 - **Tests** subclass `tests.util.TestCase`, whose autouse fixture calls `reset_model()` (reassigns `Union.Table`, `World.Languages`, `World.Tags`; relationships go away with the words). If you add new global state to `model.py`, add it to `reset_model()` too. Tests drive the parser with `parser.yacc.parse("line")` and assert on `model.World`.
-- There are **no CLI tests**; if you change `details.py`/`dict.py`/`dump.py`, verify manually against the real DB (`./details.py sa:tr`, `./dict.py sk`, `./dump.py -j | python -m json.tool >/dev/null`).
+- CLI tests cover helper functions only; if you change `details.py`/`dict.py`/`dump.py`, verify manually against the real DB (`./details.py sa:tr`, `./dict.py sk`, `./dump.py -j | python -m json.tool >/dev/null`).
 - Adding a language-specific character mapping = edit `Language.TranslationTable` in `model.py` (keyed by the exact language name).
 - Adding syntax = edit `lexer.py` (tokens) and `parser.py` (rules + `precedence`); delete stale `parser.out`/`parsetab.py` if PLY seems to use an old table.
 - Design decisions already taken (from `TODO.txt`): relationships are **not** transitive; no `a = b, c = d` expression groups; no implicit language propagation inside groups; `-` is not allowed in words.
-- Open backlog (from `TODO.txt`): verb forms, language-specific case rules, language groups, showing union derivations, lookup/fuzzy search.
-- Suggested fix priority from the audit: (1) visited-set + cycle/self-loop rejection, (2) sorted file order and sorted JSON lists, (3) `Union.Table` keyed by `(word.key(), str(union))`, (4) make `version.py` robust (git `-C <script dir>`, fallback), (5) per-language case sensitivity, (6) stricter directive parsing, (7) CLI tests.
+- Keep the Rust (`rust/`), C (`c/`) and C++ (`cpp/`) ports in sync when changing the grammar or any output; compare against the Python (`dump -j` must stay byte-identical).
+- Open backlog: see `TODO.txt`.
+- Still open from the audit: cycle/self-loop rejection (#4), language validation (#5), stable `details.py` order (#13).

@@ -3,7 +3,7 @@
 * Martin Užák
 * 12 April 2020
 
-I find the meaning of words and the origin thereof fascinating. `etymolog` is a tool to store, retrieve and work with etymological facts. For example this could be looking up the Sanskrit word `tr` and derivation thereof (`./details.py sa tr`):
+I find the meaning of words and the origin thereof fascinating. `etymolog` is a tool to store, retrieve and work with etymological facts. For example this could be looking up the Sanskrit word `tr` and derivation thereof (`./details.py sa:tr`):
 
      => sa:tr = en:stars, to cross over
         + sa:rAtrI {rA+tr} = en:night, sa:naktA [that which gives (rA) the stars (tr)]
@@ -217,6 +217,19 @@ If you do not remember the spelling, add `--similar` (`-s`) to also list similar
     ./details.py --suggest sa:bhrAtR       # gr:phrátEr, sk:brat, ...
 
 Suggestions are hints, not proven cognates.
+
+### Rust version
+`rust/` has the same three tools (`details`, `dict`, `dump`) in Rust, about ten times faster (~0.08 s per run). `dump -j` is byte-identical to the Python output. `details` and `dict` print the same lines, but list translations, descendants and unions sorted instead of in Python's random set order. The DB is found at `../db` relative to the source; set `ETYMOLOG_DB=/path/to/db` to use another one (e.g. for a copied binary):
+
+    cd rust && cargo build --release
+    target/release/details sa:tr
+    target/release/dump -j > ../db.json
+
+### C version
+`c/` has the same three tools in C (`make -C c`; tests: `make -C c test`). Output is identical to the Rust version; `ETYMOLOG_DB` works the same way.
+
+### C++ version
+`cpp/` has the same three tools in C++17 (`make -C cpp`; tests: `make -C cpp test`), with the same output as the C and Rust versions.
 
 ### dict.py
 `dict.py` as seen above lists all the words for a given `language` along with their derivations.

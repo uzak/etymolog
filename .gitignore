@@ -8,3 +8,12 @@ __pycache__
 .idea/
 .DS_Store
 db.json.gz
+rust/target
+c/details
+c/dict
+c/dump
+c/test_etymolog
+cpp/details
+cpp/dict
+cpp/dump
+cpp/test_etymolog
